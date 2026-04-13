@@ -1,0 +1,654 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>대전 UTIC CCTV 뷰어</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<style>
+:root { --primary: #1a73e8; --bg: #f8f9fa; --card: #fff; --border: #e0e0e0; --text: #333; --muted: #666; --red: #e53935; --green: #43a047; --orange: #f57c00; --purple: #7b1fa2; }
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body { font-family: 'Noto Sans KR', -apple-system, sans-serif; background: var(--bg); color: var(--text); padding: 16px; }
+h1 { font-size: 1.5rem; margin-bottom: 4px; }
+.subtitle { color: var(--muted); margin-bottom: 12px; font-size: .9rem; }
+
+/* Map section */
+#mapWrap { position: relative; margin-bottom: 12px; }
+#map { width: 100%; height: 520px; border-radius: 10px; border: 2px solid var(--border); z-index: 1; }
+.map-controls { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 8px; }
+.map-controls label { font-size: .85rem; color: var(--muted); }
+.map-controls input[type="number"] { width: 80px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; font-size: .85rem; }
+.btn { padding: 6px 14px; border: none; border-radius: 6px; font-size: .85rem; cursor: pointer; font-weight: 600; }
+.btn-primary { background: var(--primary); color: #fff; }
+.btn-danger { background: var(--red); color: #fff; }
+.btn-success { background: var(--green); color: #fff; }
+.btn-orange { background: var(--orange); color: #fff; }
+.btn-purple { background: var(--purple); color: #fff; }
+.btn:hover { opacity: .85; }
+.route-info { font-size: .85rem; color: var(--muted); }
+.route-info strong { color: var(--primary); }
+.routing-status { font-size: .8rem; padding: 4px 10px; border-radius: 6px; margin-left: 4px; }
+.routing-status.loading { background: #fff3e0; color: #e65100; }
+.routing-status.ok { background: #e8f5e9; color: #2e7d32; }
+.routing-status.error { background: #ffebee; color: #c62828; }
+
+/* Stats & filter row */
+.top-row { display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; align-items: stretch; }
+.stats { display: flex; gap: 8px; flex-wrap: wrap; }
+.stat { background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 10px 16px; text-align: center; min-width: 80px; }
+.stat .num { font-size: 1.4rem; font-weight: 700; color: var(--primary); }
+.stat .label { font-size: .75rem; color: var(--muted); }
+.stat.highlight .num { color: var(--red); }
+.stat.purple .num { color: var(--purple); }
+
+/* Detection panel */
+.detect-panel { background: #fff; border: 2px solid var(--purple); border-radius: 10px; padding: 16px; margin-bottom: 12px; display: none; }
+.detect-panel h3 { font-size: 1.05rem; margin-bottom: 10px; color: var(--purple); display: flex; align-items: center; gap: 8px; }
+.detect-panel .hint { font-size: .8rem; color: var(--muted); margin-bottom: 8px; }
+.detect-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 10px; max-height: 50vh; overflow-y: auto; }
+.detect-card { background: #fafafa; border: 1px solid var(--border); border-radius: 8px; padding: 10px 14px; }
+.detect-card .dc-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; }
+.detect-card .dc-name { font-weight: 600; font-size: .9rem; }
+.detect-card .dc-status { font-size: .75rem; padding: 2px 8px; border-radius: 4px; }
+.detect-card .dc-status.detecting { background: #e8f5e9; color: #2e7d32; }
+.detect-card .dc-status.stopped { background: #f5f5f5; color: #999; }
+.detect-card .dc-status.error { background: #ffebee; color: #c62828; }
+.detect-card .dc-result { font-size: .8rem; color: var(--muted); margin-bottom: 6px; min-height: 20px; }
+.detect-card .dc-result .animal-tag { display: inline-block; background: #e8f5e9; color: #2e7d32; padding: 1px 6px; border-radius: 3px; margin: 1px 2px; font-size: .75rem; }
+.detect-card .dc-actions { display: flex; gap: 6px; }
+
+/* Matched section — expanded panel */
+.matched-section { background: #fff; border: 2px solid var(--orange); border-radius: 10px; padding: 16px; margin-bottom: 12px; display: none; }
+.matched-section h3 { font-size: 1.05rem; margin-bottom: 10px; color: var(--orange); display: flex; align-items: center; gap: 8px; }
+.cctv-card-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 10px; max-height: 70vh; overflow-y: auto; padding: 4px; }
+.cctv-card { background: var(--card); border: 1px solid var(--border); border-radius: 8px; overflow: hidden; transition: box-shadow .2s; }
+.cctv-card:hover { box-shadow: 0 2px 8px rgba(0,0,0,.12); }
+.cctv-card-header { padding: 8px 12px; display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--border); }
+.cctv-card-header .name { font-weight: 600; font-size: .9rem; }
+.cctv-card-header .dist { color: var(--orange); font-size: .8rem; white-space: nowrap; }
+.cctv-card-body { padding: 8px 12px; font-size: .8rem; color: var(--muted); }
+.cctv-card-body .meta { display: flex; gap: 8px; margin-bottom: 6px; flex-wrap: wrap; }
+.cctv-card-body .meta span { background: #f0f0f0; padding: 2px 6px; border-radius: 4px; }
+.cctv-card-actions { display: flex; gap: 4px; flex-wrap: wrap; padding: 0 12px 8px; }
+.cctv-card-actions a, .cctv-card-actions button { padding: 3px 8px; border-radius: 4px; text-decoration: none; font-size: .75rem; cursor: pointer; border: none; font-weight: 600; }
+.cctv-card-actions .btn-search { background: var(--primary); color: #fff; }
+.cctv-card-actions .btn-map { background: var(--green); color: #fff; }
+.cctv-card-actions .btn-stream { background: var(--red); color: #fff; }
+.cctv-card-actions .btn-locate { background: var(--muted); color: #fff; }
+.cctv-card-actions .btn-detect-start { background: var(--purple); color: #fff; }
+.cctv-card-actions .btn-detect-stop { background: #999; color: #fff; }
+.cctv-card-actions a:hover, .cctv-card-actions button:hover { opacity: .85; }
+.cctv-card-embed { padding: 0 12px 8px; }
+.cctv-card-embed iframe { width: 100%; height: 180px; border: 1px solid var(--border); border-radius: 4px; background: #000; }
+.cctv-card-embed .embed-fallback { padding: 12px; background: #f5f5f5; border: 1px solid var(--border); border-radius: 4px; text-align: center; font-size: .8rem; color: var(--muted); }
+.cctv-card-embed .embed-fallback a { color: var(--red); font-weight: 600; }
+
+/* Table */
+.controls { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+.controls input, .controls select { padding: 8px 12px; border: 1px solid var(--border); border-radius: 6px; font-size: .9rem; }
+.controls input { flex: 1; min-width: 200px; }
+table { width: 100%; border-collapse: collapse; background: var(--card); border-radius: 8px; overflow: hidden; box-shadow: 0 1px 3px rgba(0,0,0,.08); }
+th { background: var(--primary); color: #fff; padding: 10px 8px; text-align: left; cursor: pointer; user-select: none; font-size: .85rem; white-space: nowrap; }
+th:hover { opacity: .9; }
+td { padding: 8px; border-bottom: 1px solid var(--border); font-size: .85rem; }
+tr:hover { background: #e8f0fe; }
+tr.matched-row { background: #fff8e1; }
+tr.matched-row:hover { background: #ffe0b2; }
+.links a { display: inline-block; margin: 2px; padding: 3px 8px; background: var(--primary); color: #fff; border-radius: 4px; text-decoration: none; font-size: .75rem; }
+.links a:hover { opacity: .85; }
+.links a.stream { background: var(--red); }
+.links a.map { background: var(--green); }
+#count { color: var(--muted); font-size: .85rem; margin-bottom: 8px; }
+footer { margin-top: 20px; text-align: center; color: var(--muted); font-size: .8rem; }
+@media (max-width: 700px) {
+  #map { height: 360px; }
+  table { font-size: .8rem; }
+  th, td { padding: 6px 4px; }
+  .stat { min-width: 60px; padding: 6px; }
+  .cctv-card-grid { grid-template-columns: 1fr; }
+  .detect-cards { grid-template-columns: 1fr; }
+}
+</style>
+</head>
+<body>
+<h1>📹 대전 UTIC CCTV 뷰어</h1>
+<p class="subtitle">대전교통정보센터 CCTV 전체 목록 · 지도에서 경로 클릭 → 도로 경로 반경 내 CCTV 탐색 · 인페이지 CCTV 카드</p>
+
+<div class="top-row">
+  <div class="stats" id="stats"></div>
+</div>
+
+<!-- Map -->
+<div id="mapWrap">
+  <div class="map-controls">
+    <label>경로 그리기: 지도를 클릭하세요 (2개 이상)</label>
+    <label>반경: <input type="number" id="radius" value="200" min="10" max="5000" step="10" /> m</label>
+    <button class="btn btn-danger" id="btnReset" title="경로 초기화">경로 초기화</button>
+    <button class="btn btn-primary" id="btnDetect" title="도로 경로 반경 내 CCTV 탐색">🔍 경로 반경 탐색</button>
+    <button class="btn btn-orange" id="btnPreviewAll" title="매칭된 CCTV를 같은 페이지에 모두 띄우기">🖥️ 전체 인라인 보기</button>
+    <span class="route-info" id="routeInfo"></span>
+    <span id="routingStatus"></span>
+  </div>
+  <div id="map"></div>
+</div>
+
+<!-- Matched results — expanded card panel -->
+<div class="matched-section" id="matchedSection">
+  <h3>🎯 도로 경로 반경 내 CCTV: <span id="matchedCount">0</span>개</h3>
+  <div class="cctv-card-grid" id="cctvCardGrid"></div>
+</div>
+
+<!-- Detection panel — per-camera monitoring -->
+<div class="detect-panel" id="detectPanel">
+  <h3>🐾 현재 열람 중인 CCTV 엔티티 감지</h3>
+  <p class="hint">아래 CCTV 화면을 주기적으로 캡처하여 YOLOv8n으로 동물/사람/차량 엔티티를 감지합니다. 인라인 보기로 펼친 카메라만 감지 가능합니다.</p>
+  <div class="detect-cards" id="detectCards"></div>
+</div>
+
+<!-- Table controls -->
+<div class="controls">
+  <input type="text" id="search" placeholder="🔍 CCTV명, ID 검색..." />
+  <select id="kindFilter">
+    <option value="">전체 유형</option>
+  </select>
+</div>
+<div id="count"></div>
+
+<table>
+  <thead>
+    <tr>
+      <th data-key="cctv_id">ID ▾</th>
+      <th data-key="cctv_name">CCTV명 ▾</th>
+      <th data-key="center_name">센터 ▾</th>
+      <th data-key="kind">유형 ▾</th>
+      <th>UTIC 링크</th>
+    </tr>
+  </thead>
+  <tbody id="tbody"></tbody>
+</table>
+<footer>데이터 출처: 대전교통정보센터 (UTIC) · 로컬 전용 페이지 · Leaflet 지도 · OSRM 도로 경로</footer>
+
+<script>
+// --- Data & State ---
+let data = [], sortKey = 'cctv_id', sortAsc = true;
+let map, routePoints = [], routeLine, routedPolyline, corridorLayer, markersLayer;
+let matchedCCTVs = [];
+let routeCoords = [];
+let detectPollTimer = null;
+
+// ─────────────────────────────────────────────
+// Detection UI helpers
+// ─────────────────────────────────────────────
+const detectState = {}; // cctv_id → {status, lastResult}
+
+async function startDetection(cctvId, cctvName, streamUrl) {
+  const res = await fetch('/detect/start', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ cctv_id: cctvId, cctv_name: cctvName, stream_url: streamUrl })
+  });
+  const json = await res.json();
+  if (!res.ok || json.error) {
+    alert(json.error || '감지 시작 실패');
+    return;
+  }
+  if (json.status === 'worker_starting') {
+    alert(json.message);
+    return;
+  }
+  detectState[cctvId] = { status: 'detecting' };
+  refreshDetectPanel();
+  startDetectPoll();
+  updateCardButtons(cctvId, true);
+}
+
+async function stopDetection(cctvId) {
+  await fetch('/detect/stop', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ cctv_id: cctvId })
+  });
+  if (detectState[cctvId]) detectState[cctvId].status = 'stopped';
+  refreshDetectPanel();
+  updateCardButtons(cctvId, false);
+}
+
+function startDetectPoll() {
+  if (detectPollTimer) return;
+  detectPollTimer = setInterval(pollDetectStatus, 5000);
+  pollDetectStatus();
+}
+
+async function pollDetectStatus() {
+  try {
+    const res = await fetch('/detect/status');
+    const json = await res.json();
+    for (const cam of json.cameras) {
+      detectState[cam.cctv_id] = {
+        status: cam.status,
+        lastResult: cam.lastResult
+      };
+    }
+    refreshDetectPanel();
+  } catch {}
+}
+
+function refreshDetectPanel() {
+  const panel = document.getElementById('detectPanel');
+  const cards = document.getElementById('detectCards');
+  const entries = Object.entries(detectState);
+
+  refreshDetectStat();
+  if (entries.length === 0) {
+    panel.style.display = 'none';
+    return;
+  }
+
+  panel.style.display = 'block';
+  cards.innerHTML = entries.map(([cctvId, state]) => {
+    const st = state.status || 'stopped';
+    let resultHtml = '';
+    if (state.lastResult) {
+      if (state.lastResult.error) {
+        resultHtml = `<span style="color:#c62828">⚠️ ${state.lastResult.error}</span>`;
+      } else {
+        const det = state.lastResult.detections || [];
+        const ts = state.lastResult.ts ? new Date(state.lastResult.ts).toLocaleTimeString('ko-KR') : '';
+        if (det.length === 0) {
+          resultHtml = `<span style="color:#999">감지된 엔티티 없음</span> <small>${ts}</small>`;
+        } else {
+          const tags = det.map(d => `<span class="animal-tag">${d.entity_id || '-'} · ${d.class} ${Math.round(d.confidence*100)}%</span>`).join('');
+          resultHtml = `${tags} <small>${ts}</small>`;
+        }
+      }
+    } else {
+      resultHtml = '<span style="color:#999">대기 중…</span>';
+    }
+
+    return `<div class="detect-card">
+      <div class="dc-head">
+        <span class="dc-name">📹 ${cctvId}</span>
+        <span class="dc-status ${st}">${st === 'detecting' ? '🟢 감지 중' : st === 'error' ? '🔴 오류' : '⏹ 중지'}</span>
+      </div>
+      <div class="dc-result">${resultHtml}</div>
+      <div class="dc-actions">
+        <span style="font-size:.75rem;color:var(--muted)">💡 CCTV 카드의 🐾 버튼으로 시작하세요</span>
+        <button class="btn" style="background:#999;color:#fff;font-size:.75rem;padding:3px 8px" onclick="stopDetection('${cctvId}')">⏹ 감지 중지</button>
+      </div>
+    </div>`;
+  }).join('');
+}
+
+function refreshDetectStat() {
+  const stat = document.getElementById('statDetect');
+  if (!stat) return;
+  const active = Object.values(detectState).filter(v => v.status === 'detecting').length;
+  stat.style.display = active > 0 ? '' : 'none';
+  stat.querySelector('.num').textContent = active;
+}
+
+function updateCardButtons(cctvId, detecting) {
+  const card = document.getElementById('card_' + cctvId);
+  if (!card) return;
+  const startBtn = card.querySelector('.btn-detect-start');
+  const stopBtn = card.querySelector('.btn-detect-stop');
+  if (startBtn) startBtn.style.display = detecting ? 'none' : '';
+  if (stopBtn) stopBtn.style.display = detecting ? '' : 'none';
+  refreshDetectStat();
+}
+
+// ─────────────────────────────────────────────
+// OSRM Routing
+// ─────────────────────────────────────────────
+const OSRM_URL = 'https://router.project-osrm.org/route/v1/driving/';
+
+async function fetchRoute(points) {
+  if (points.length < 2) return null;
+  const coordStr = points.map(p => `${p.lng},${p.lat}`).join(';');
+  const url = OSRM_URL + coordStr + '?overview=full&geometries=geojson';
+  const statusEl = document.getElementById('routingStatus');
+  statusEl.innerHTML = '<span class="routing-status loading">⏳ 경로 탐색 중...</span>';
+
+  try {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 15000);
+    const resp = await fetch(url, { signal: controller.signal });
+    clearTimeout(timeout);
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const json = await resp.json();
+    if (json.code !== 'Ok' || !json.routes || json.routes.length === 0) throw new Error('No route found');
+    const route = json.routes[0];
+    const coords = route.geometry.coordinates.map(c => ({ lat: c[1], lng: c[0] }));
+    const distKm = (route.distance / 1000).toFixed(1);
+    statusEl.innerHTML = `<span class="routing-status ok">✅ 도로 경로 ${distKm}km</span>`;
+    return { coords, distance: route.distance };
+  } catch (e) {
+    console.warn('OSRM routing failed:', e);
+    statusEl.innerHTML = `<span class="routing-status error">⚠️ 경로 API 실패 — 직선 사용</span>`;
+    return null;
+  }
+}
+
+// ─────────────────────────────────────────────
+// Helpers
+// ─────────────────────────────────────────────
+function toRad(d) { return d * Math.PI / 180; }
+
+function haversine(lat1, lon1, lat2, lon2) {
+  const R = 6371000;
+  const dLat = toRad(lat2 - lat1), dLon = toRad(lon2 - lon1);
+  const a = Math.sin(dLat/2)**2 + Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon/2)**2;
+  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+function pointToSegmentDist(pLat, pLon, aLat, aLon, bLat, bLon) {
+  const d13 = haversine(pLat, pLon, aLat, aLon);
+  const d23 = haversine(pLat, pLon, bLat, bLon);
+  const d12 = haversine(aLat, aLon, bLat, bLon);
+  if (d12 === 0) return d13;
+  const bearingAC = Math.atan2(toRad(pLon - aLon), toRad(pLat - aLat));
+  const bearingAB = Math.atan2(toRad(bLon - aLon), toRad(bLat - aLat));
+  const cosA = Math.cos(bearingAC - bearingAB);
+  if (cosA < 0) return d13;
+  const bearingBC = Math.atan2(toRad(pLon - bLon), toRad(pLat - bLat));
+  const bearingBA = Math.atan2(toRad(aLon - bLon), toRad(aLat - bLat));
+  const cosB = Math.cos(bearingBC - bearingBA);
+  if (cosB < 0) return d23;
+  const along = d13 * cosA;
+  return Math.sqrt(Math.max(0, d13**2 - along**2));
+}
+
+function pointToPolylineDist(lat, lon, pts) {
+  let minD = Infinity;
+  for (let i = 0; i < pts.length - 1; i++) {
+    const d = pointToSegmentDist(lat, lon, pts[i].lat, pts[i].lng, pts[i+1].lat, pts[i+1].lng);
+    if (d < minD) minD = d;
+  }
+  return minD;
+}
+
+// ─────────────────────────────────────────────
+// Init
+// ─────────────────────────────────────────────
+fetch('data.json').then(r => r.json()).then(d => {
+  data = d.map(r => {
+    const clean = {};
+    for (const k in r) clean[k.replace(/^\uFEFF/, '')] = r[k];
+    return clean;
+  });
+  initStats();
+  initMap();
+  render();
+});
+
+function initStats() {
+  const kinds = {};
+  data.forEach(r => kinds[r.kind] = (kinds[r.kind]||0) + 1);
+  const withMovie = data.filter(r => r.movie === 'Y').length;
+  document.getElementById('stats').innerHTML =
+    `<div class="stat"><div class="num">${data.length}</div><div class="label">전체 CCTV</div></div>` +
+    `<div class="stat"><div class="num">${withMovie}</div><div class="label">스트리밍</div></div>` +
+    Object.entries(kinds).map(([k,v]) => `<div class="stat"><div class="num">${v}</div><div class="label">유형 ${k}</div></div>`).join('') +
+    `<div class="stat highlight" id="statMatched" style="display:none"><div class="num">0</div><div class="label">경로 반경</div></div>` +
+    `<div class="stat purple" id="statDetect" style="display:none"><div class="num">0</div><div class="label">🐾 감지 중</div></div>`;
+  refreshDetectStat();
+  const sel = document.getElementById('kindFilter');
+  Object.keys(kinds).forEach(k => { const o = document.createElement('option'); o.value = k; o.textContent = '유형 ' + k; sel.appendChild(o); });
+}
+
+function initMap() {
+  map = L.map('map').setView([36.35, 127.38], 12);
+  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    attribution: '&copy; OpenStreetMap', maxZoom: 18
+  }).addTo(map);
+  markersLayer = L.layerGroup().addTo(map);
+  corridorLayer = L.layerGroup().addTo(map);
+
+  data.forEach((r, i) => {
+    const lat = parseFloat(r.lat), lon = parseFloat(r.lon);
+    if (isNaN(lat) || isNaN(lon)) return;
+    const m = L.circleMarker([lat, lon], {
+      radius: 5, fillColor: r.movie === 'Y' ? '#e53935' : '#1a73e8',
+      color: '#fff', weight: 1, fillOpacity: 0.85
+    });
+    m.bindPopup(`<b>${r.cctv_name}</b><br>${r.cctv_id} · ${r.kind}`);
+    m.cctvIndex = i;
+    markersLayer.addLayer(m);
+  });
+  map.on('click', onMapClick);
+}
+
+function onMapClick(e) {
+  routePoints.push(e.latlng);
+  updateRouteDisplay();
+}
+
+function updateRouteDisplay() {
+  if (routeLine) map.removeLayer(routeLine);
+  if (routePoints.length > 1) {
+    routeLine = L.polyline(routePoints, { color: '#bbb', weight: 2, dashArray: '6 6' }).addTo(map);
+  }
+  corridorLayer.clearLayers();
+  routePoints.forEach((p, i) => {
+    L.circleMarker(p, { radius: 7, fillColor: '#e53935', color: '#fff', weight: 2, fillOpacity: 1 }).addTo(corridorLayer)
+      .bindTooltip(`${i+1}번`, { permanent: true, direction: 'top', offset: [0, -8] });
+  });
+  const info = document.getElementById('routeInfo');
+  if (routePoints.length === 0) info.textContent = '';
+  else info.innerHTML = `경로점: <strong>${routePoints.length}</strong>개`;
+}
+
+// Reset
+document.getElementById('btnReset').addEventListener('click', () => {
+  routePoints = []; routeCoords = []; matchedCCTVs = [];
+  if (routeLine) { map.removeLayer(routeLine); routeLine = null; }
+  if (routedPolyline) { map.removeLayer(routedPolyline); routedPolyline = null; }
+  corridorLayer.clearLayers();
+  document.getElementById('routeInfo').textContent = '';
+  document.getElementById('routingStatus').textContent = '';
+  document.getElementById('matchedSection').style.display = 'none';
+  const sm = document.getElementById('statMatched');
+  if (sm) sm.style.display = 'none';
+  markersLayer.eachLayer(m => {
+    const r = data[m.cctvIndex];
+    if (!r) return;
+    m.setStyle({ fillColor: r.movie === 'Y' ? '#e53935' : '#1a73e8', radius: 5, weight: 1, color: '#fff' });
+  });
+  render();
+});
+
+// Detect corridor
+document.getElementById('btnDetect').addEventListener('click', detectCorridor);
+
+async function detectCorridor() {
+  if (routePoints.length < 2) { alert('경로점을 2개 이상 지도에 클릭해 주세요.'); return; }
+  const radius = parseFloat(document.getElementById('radius').value) || 200;
+
+  if (routedPolyline) { map.removeLayer(routedPolyline); routedPolyline = null; }
+
+  const result = await fetchRoute(routePoints);
+  if (result) {
+    routeCoords = result.coords;
+    routedPolyline = L.polyline(routeCoords, { color: '#e53935', weight: 5, opacity: 0.8 }).addTo(map);
+  } else {
+    routeCoords = routePoints.map(p => ({ lat: p.lat, lng: p.lng }));
+    routedPolyline = L.polyline(routeCoords, { color: '#e53935', weight: 4, dashArray: '8 6' }).addTo(map);
+  }
+
+  corridorLayer.clearLayers();
+  routePoints.forEach((p, i) => {
+    L.circleMarker(p, { radius: 7, fillColor: '#e53935', color: '#fff', weight: 2, fillOpacity: 1 }).addTo(corridorLayer)
+      .bindTooltip(`${i+1}번`, { permanent: true, direction: 'top', offset: [0, -8] });
+  });
+
+  const step = Math.max(1, Math.floor(routeCoords.length / 30));
+  for (let i = 0; i < routeCoords.length; i += step) {
+    L.circle([routeCoords[i].lat, routeCoords[i].lng], {
+      radius: radius, color: '#f57c00', fillColor: '#fff3e0', fillOpacity: 0.15, weight: 1
+    }).addTo(corridorLayer);
+  }
+
+  matchedCCTVs = [];
+  markersLayer.eachLayer(m => {
+    const r = data[m.cctvIndex];
+    if (!r) return;
+    const lat = parseFloat(r.lat), lon = parseFloat(r.lon);
+    if (isNaN(lat) || isNaN(lon)) return;
+    const dist = pointToPolylineDist(lat, lon, routeCoords);
+    if (dist <= radius) {
+      matchedCCTVs.push({ index: m.cctvIndex, dist });
+      m.setStyle({ fillColor: '#f57c00', radius: 8, weight: 3, color: '#e65100' });
+    } else {
+      m.setStyle({ fillColor: r.movie === 'Y' ? '#e53935' : '#1a73e8', radius: 5, weight: 1, color: '#fff' });
+    }
+  });
+
+  matchedCCTVs.sort((a, b) => a.dist - b.dist);
+
+  const sec = document.getElementById('matchedSection');
+  sec.style.display = matchedCCTVs.length > 0 ? 'block' : 'none';
+  document.getElementById('matchedCount').textContent = matchedCCTVs.length;
+
+  const grid = document.getElementById('cctvCardGrid');
+  grid.innerHTML = matchedCCTVs.map(c => {
+    const r = data[c.index];
+    const hasStream = r.movie === 'Y';
+    const streamId = 'embed_' + r.cctv_id.replace(/[^a-zA-Z0-9]/g, '_');
+    return `<div class="cctv-card" id="card_${r.cctv_id}">
+      <div class="cctv-card-header">
+        <span class="name">🎯 ${r.cctv_name}</span>
+        <span class="dist">${Math.round(c.dist)}m</span>
+      </div>
+      <div class="cctv-card-body">
+        <div class="meta">
+          <span>ID: ${r.cctv_id}</span>
+          <span>${r.kind}</span>
+          <span>${r.center_name}</span>
+        </div>
+      </div>
+      <div class="cctv-card-actions">
+        <a href="${r.utic_search_link}" target="_blank" class="btn-search">🔍 검색</a>
+        <a href="${r.utic_map_link}" target="_blank" class="btn-map">🗺️ 지도</a>
+        ${hasStream ? `<a href="${r.utic_stream_link}" target="_blank" class="btn-stream">🎬 새 탭 영상</a>` : ''}
+        <button class="btn-locate" onclick="locateCCTV(${c.index})">📍 위치</button>
+        ${hasStream ? `<button class="btn-stream" onclick="toggleEmbed('${streamId}','${r.utic_stream_link}','${r.cctv_name.replace(/'/g, '&#39;')}','${r.cctv_id}')">📺 인라인 보기</button>` : ''}
+        ${hasStream ? `<button class="btn-detect-start" onclick="startDetection('${r.cctv_id}','${r.cctv_name.replace(/'/g, "\\'")}','${r.utic_stream_link}')">🐾 감지 시작</button>
+        <button class="btn-detect-stop" style="display:none" onclick="stopDetection('${r.cctv_id}')">⏹ 감지 중지</button>` : ''}
+      </div>
+      ${hasStream ? `<div class="cctv-card-embed" id="${streamId}" style="display:none"></div>` : ''}
+    </div>`;
+  }).join('');
+
+  const sm = document.getElementById('statMatched');
+  if (sm) { sm.style.display = ''; sm.querySelector('.num').textContent = matchedCCTVs.length; }
+  render();
+
+  if (matchedCCTVs.length > 0) sec.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+function locateCCTV(index) {
+  const r = data[index];
+  const lat = parseFloat(r.lat), lon = parseFloat(r.lon);
+  if (!isNaN(lat) && !isNaN(lon)) {
+    map.setView([lat, lon], 16);
+    markersLayer.eachLayer(m => {
+      if (m.cctvIndex === index) m.openPopup();
+    });
+  }
+}
+
+function proxiedStreamUrl(url) {
+  return `/proxy?url=${encodeURIComponent(url)}`;
+}
+
+function embedMarkup(url, name) {
+  const proxied = proxiedStreamUrl(url);
+  return `<iframe src="${proxied}" loading="lazy" referrerpolicy="no-referrer"></iframe>
+    <div class="embed-fallback" style="margin-top:6px">
+      <div><strong>${name}</strong> 프록시 인라인 뷰입니다.</div>
+      <div style="margin-top:6px">화면이 비거나 일부 카메라가 재생되지 않으면 레거시 프로토콜 제약일 수 있어요.</div>
+      <div style="margin-top:8px"><a href="${proxied}" target="_blank">프록시 페이지 단독 열기</a> · <a href="${url}" target="_blank">원본 새 탭</a></div>
+    </div>`;
+}
+
+function toggleEmbed(containerId, url, name, cctvId) {
+  const container = document.getElementById(containerId);
+  if (!container) return;
+  if (container.style.display === 'none') {
+    container.style.display = 'block';
+    container.innerHTML = embedMarkup(url, name || 'CCTV');
+  } else {
+    container.style.display = 'none';
+    container.innerHTML = '';
+  }
+}
+
+function previewAllMatched() {
+  matchedCCTVs.forEach(c => {
+    const r = data[c.index];
+    if (!r || r.movie !== 'Y') return;
+    const containerId = 'embed_' + r.cctv_id.replace(/[^a-zA-Z0-9]/g, '_');
+    const container = document.getElementById(containerId);
+    if (container && container.style.display === 'none') {
+      container.style.display = 'block';
+      container.innerHTML = embedMarkup(r.utic_stream_link, r.cctv_name);
+    }
+  });
+}
+
+// ─────────────────────────────────────────────
+// Table rendering
+// ─────────────────────────────────────────────
+function render() {
+  const q = document.getElementById('search').value.toLowerCase();
+  const kind = document.getElementById('kindFilter').value;
+  const matchedSet = new Set(matchedCCTVs.map(c => c.index));
+  let rows = data.map((r, i) => ({ ...r, _i: i })).filter(r => {
+    if (kind && r.kind !== kind) return false;
+    return r.cctv_name.toLowerCase().includes(q) || r.cctv_id.toLowerCase().includes(q);
+  });
+  rows.sort((a, b) => {
+    const va = a[sortKey], vb = b[sortKey];
+    return (va < vb ? -1 : va > vb ? 1 : 0) * (sortAsc ? 1 : -1);
+  });
+  document.getElementById('count').textContent = `${rows.length} / ${data.length} 건`;
+  const tbody = document.getElementById('tbody');
+  tbody.innerHTML = rows.map(r => {
+    const isMatched = matchedSet.has(r._i);
+    return `<tr class="${isMatched ? 'matched-row' : ''}">
+    <td>${r.cctv_id}</td>
+    <td>${isMatched ? '🎯 ' : ''}${r.cctv_name}</td>
+    <td>${r.center_name}</td>
+    <td>${r.kind}</td>
+    <td class="links">
+      <a href="${r.utic_search_link}" target="_blank">검색</a>
+      <a href="${r.utic_map_link}" target="_blank" class="map">지도</a>
+      ${r.movie === 'Y' ? `<a href="${r.utic_stream_link}" target="_blank" class="stream">영상</a>` : ''}
+    </td>
+  </tr>`;
+  }).join('');
+}
+
+document.getElementById('search').addEventListener('input', render);
+document.getElementById('kindFilter').addEventListener('change', render);
+document.querySelectorAll('th[data-key]').forEach(th => {
+  th.addEventListener('click', () => {
+    const k = th.dataset.key;
+    if (sortKey === k) sortAsc = !sortAsc; else { sortKey = k; sortAsc = true; }
+    document.querySelectorAll('th[data-key]').forEach(t => {
+      t.textContent = t.textContent.replace(/[▾▴🎯 ]/g, '').trim() + ' ▾';
+    });
+    th.textContent = th.textContent.replace(/[▾▴]/, '') + (sortAsc ? ' ▾' : ' ▴');
+    render();
+  });
+});
+
+document.getElementById('radius').addEventListener('change', () => {
+  if (routePoints.length >= 2) detectCorridor();
+});
+
+document.getElementById('btnPreviewAll').addEventListener('click', previewAllMatched);
+</script>
+</body>
+</html>
