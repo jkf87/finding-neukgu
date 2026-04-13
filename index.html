@@ -80,7 +80,12 @@ h1 { font-size: 1.5rem; margin-bottom: 4px; }
 .cctv-card-actions .btn-detect-stop { background: #999; color: #fff; }
 .cctv-card-actions a:hover, .cctv-card-actions button:hover { opacity: .85; }
 .cctv-card-embed { padding: 0 12px 8px; }
-.cctv-card-embed iframe { width: 100%; height: 180px; border: 1px solid var(--border); border-radius: 4px; background: #000; }
+.cctv-card-embed .embed-stage { position: relative; width: 100%; height: 180px; border: 1px solid var(--border); border-radius: 4px; background: #000; overflow: hidden; }
+.cctv-card-embed iframe { width: 100%; height: 180px; border: 0; border-radius: 4px; background: #000; display: block; }
+.cctv-card-embed .bbox-overlay { position: absolute; inset: 0; pointer-events: none; }
+.cctv-card-embed .bbox { position: absolute; border: 2px solid #00e676; background: rgba(0, 230, 118, 0.08); box-shadow: 0 0 0 1px rgba(0,0,0,.25) inset; }
+.cctv-card-embed .bbox-label { position: absolute; left: -2px; top: -20px; background: rgba(0, 230, 118, 0.92); color: #03210f; font-size: .68rem; font-weight: 700; padding: 2px 6px; border-radius: 4px; white-space: nowrap; }
+.cctv-card-embed .overlay-empty { position: absolute; right: 6px; bottom: 6px; background: rgba(0,0,0,.55); color: #fff; font-size: .68rem; padding: 2px 6px; border-radius: 4px; }
 .cctv-card-embed .embed-fallback { padding: 12px; background: #f5f5f5; border: 1px solid var(--border); border-radius: 4px; text-align: center; font-size: .8rem; color: var(--muted); }
 .cctv-card-embed .embed-fallback a { color: var(--red); font-weight: 600; }
 
@@ -242,6 +247,7 @@ function refreshDetectPanel() {
   refreshDetectStat();
   if (entries.length === 0) {
     panel.style.display = 'none';
+    renderDetectionOverlays();
     return;
   }
 
@@ -278,6 +284,35 @@ function refreshDetectPanel() {
       </div>
     </div>`;
   }).join('');
+  renderDetectionOverlays();
+}
+
+function getDisplayDetections(cctvId) {
+  const state = detectState[cctvId];
+  if (!state || !state.lastResult || state.lastResult.error) return [];
+  return (state.lastResult.detections || []).filter(det => det && det.bbox);
+}
+
+function renderDetectionOverlays() {
+  document.querySelectorAll('.bbox-overlay').forEach(overlay => {
+    const cctvId = overlay.dataset.cctvId;
+    const detections = getDisplayDetections(cctvId);
+    if (!detections.length) {
+      overlay.innerHTML = '<div class="overlay-empty">감지 없음</div>';
+      return;
+    }
+    overlay.innerHTML = detections.map(det => {
+      const b = det.bbox || {};
+      const width = Math.max(0, (b.x2 || 0) - (b.x1 || 0));
+      const height = Math.max(0, (b.y2 || 0) - (b.y1 || 0));
+      const left = ((b.x1 || 0) / 640) * 100;
+      const top = ((b.y1 || 0) / 360) * 100;
+      const w = (width / 640) * 100;
+      const h = (height / 360) * 100;
+      const label = `${det.entity_id || '-'} · ${det.class} ${Math.round((det.confidence || 0) * 100)}%`;
+      return `<div class="bbox" style="left:${left}%;top:${top}%;width:${w}%;height:${h}%"><div class="bbox-label">${label}</div></div>`;
+    }).join('');
+  });
 }
 
 function refreshDetectStat() {
@@ -562,9 +597,12 @@ function proxiedStreamUrl(url) {
   return `/proxy?url=${encodeURIComponent(url)}`;
 }
 
-function embedMarkup(url, name) {
+function embedMarkup(url, name, cctvId) {
   const proxied = proxiedStreamUrl(url);
-  return `<iframe src="${proxied}" loading="lazy" referrerpolicy="no-referrer"></iframe>
+  return `<div class="embed-stage">
+      <iframe src="${proxied}" loading="lazy" referrerpolicy="no-referrer"></iframe>
+      <div class="bbox-overlay" data-cctv-id="${cctvId}"><div class="overlay-empty">감지 없음</div></div>
+    </div>
     <div class="embed-fallback" style="margin-top:6px">
       <div><strong>${name}</strong> 프록시 인라인 뷰입니다.</div>
       <div style="margin-top:6px">화면이 비거나 일부 카메라가 재생되지 않으면 레거시 프로토콜 제약일 수 있어요.</div>
@@ -577,7 +615,8 @@ function toggleEmbed(containerId, url, name, cctvId) {
   if (!container) return;
   if (container.style.display === 'none') {
     container.style.display = 'block';
-    container.innerHTML = embedMarkup(url, name || 'CCTV');
+    container.innerHTML = embedMarkup(url, name || 'CCTV', cctvId || '');
+    renderDetectionOverlays();
   } else {
     container.style.display = 'none';
     container.innerHTML = '';
@@ -592,7 +631,8 @@ function previewAllMatched() {
     const container = document.getElementById(containerId);
     if (container && container.style.display === 'none') {
       container.style.display = 'block';
-      container.innerHTML = embedMarkup(r.utic_stream_link, r.cctv_name);
+      container.innerHTML = embedMarkup(r.utic_stream_link, r.cctv_name, r.cctv_id);
+      renderDetectionOverlays();
     }
   });
 }
