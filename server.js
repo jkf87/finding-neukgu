@@ -213,9 +213,28 @@ function sendDetect(imageBase64, cctvId, cctvName) {
 // Capture: Playwright screenshot of proxy page
 // ─────────────────────────────────────────────────────
 let playwrightChromium = null;
+let captureBrowserPromise = null;
+let captureQueue = Promise.resolve();
 
-async function captureFrame(cctvStreamUrl) {
-  // Lazy-load playwright
+function resetCaptureBrowser() {
+  const current = captureBrowserPromise;
+  captureBrowserPromise = null;
+  if (current) {
+    Promise.resolve(current)
+      .then(browser => browser?.close?.())
+      .catch(() => {});
+  }
+}
+
+function isBrowserClosedError(error) {
+  const msg = String(error?.message || error || '');
+  return msg.includes('Target page, context or browser has been closed') ||
+    msg.includes('browser.newContext') ||
+    msg.includes('Browser has been closed') ||
+    msg.includes('Connection closed');
+}
+
+async function getCaptureBrowser() {
   if (!playwrightChromium) {
     try {
       const pw = require('playwright');
@@ -225,20 +244,68 @@ async function captureFrame(cctvStreamUrl) {
     }
   }
 
-  const browser = await playwrightChromium.launch({ headless: true });
-  const page = await browser.newPage({ viewport: { width: 640, height: 360 } });
+  if (!captureBrowserPromise) {
+    captureBrowserPromise = playwrightChromium.launch({
+      headless: true,
+      args: ['--disable-dev-shm-usage', '--no-sandbox']
+    }).then((browser) => {
+      browser.on('disconnected', () => {
+        captureBrowserPromise = null;
+      });
+      return browser;
+    }).catch((err) => {
+      captureBrowserPromise = null;
+      throw err;
+    });
+  }
+
+  return captureBrowserPromise;
+}
+
+async function captureFrameOnce(cctvStreamUrl) {
+  const browser = await getCaptureBrowser();
+  if (!browser) return null;
+
+  const context = await browser.newContext({
+    viewport: { width: 640, height: 360 },
+    ignoreHTTPSErrors: true
+  });
+  const page = await context.newPage();
+
   try {
     const proxyUrl = `http://localhost:${PORT}/proxy?url=${encodeURIComponent(cctvStreamUrl)}`;
-    await page.goto(proxyUrl, { waitUntil: 'domcontentloaded', timeout: 10000 });
-    await page.waitForTimeout(3000); // let stream load a bit
+    await page.goto(proxyUrl, { waitUntil: 'commit', timeout: 12000 });
+    await page.waitForLoadState('domcontentloaded', { timeout: 3000 }).catch(() => {});
+    await page.waitForTimeout(2500);
     const buf = await page.screenshot({ type: 'jpeg', quality: 80 });
     return buf.toString('base64');
-  } catch (e) {
-    console.warn('[Capture] Failed:', e.message);
-    return null;
   } finally {
-    await browser.close();
+    await context.close().catch(() => {});
   }
+}
+
+async function captureFrame(cctvStreamUrl) {
+  const run = async () => {
+    let lastError = null;
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      try {
+        return await captureFrameOnce(cctvStreamUrl);
+      } catch (e) {
+        lastError = e;
+        console.warn(`[Capture] Attempt ${attempt} failed:`, e.message);
+        if (isBrowserClosedError(e)) {
+          resetCaptureBrowser();
+        }
+        if (attempt < 3) await new Promise(r => setTimeout(r, 800 * attempt));
+      }
+    }
+    console.warn('[Capture] Failed:', lastError?.message || 'unknown error');
+    return null;
+  };
+
+  const next = captureQueue.then(run, run);
+  captureQueue = next.catch(() => null);
+  return next;
 }
 
 // ─────────────────────────────────────────────────────
@@ -272,7 +339,7 @@ function readLogs({ cctv_id, limit = 50 }) {
 // Detection loop per camera
 // ─────────────────────────────────────────────────────
 async function runDetectionLoop(cctvId, cctvName, streamUrl) {
-  const intervalSec = 10;
+  const intervalSec = 3;
   const iid = setInterval(async () => {
     if (!detectionState.cameras[cctvId] || detectionState.cameras[cctvId].status !== 'detecting') {
       clearInterval(iid);
@@ -448,13 +515,15 @@ app.post('/detect/start', async (req, res) => {
     return res.json({ status: 'already_detecting', cctv_id });
   }
 
-  // Ensure worker running
+  // Ensure worker running, wait a bit longer for initial model load/download
   if (!detectionState.workerReady) {
     startWorker();
-    // Give it a moment, but don't block forever
-    await new Promise(r => setTimeout(r, 500));
+    for (let i = 0; i < 20; i++) {
+      if (detectionState.workerReady) break;
+      await new Promise(r => setTimeout(r, 500));
+    }
     if (!detectionState.workerReady) {
-      return res.json({ status: 'worker_starting', message: 'YOLO 워커 시작 중… 잠시 후 다시 시도하세요.' });
+      return res.json({ status: 'worker_starting', message: 'YOLO 워커 시작 중입니다. 첫 실행은 모델 로드 때문에 10초 정도 걸릴 수 있어요. 잠시 후 다시 시도해 주세요.' });
     }
   }
 
@@ -470,7 +539,7 @@ app.post('/detect/start', async (req, res) => {
   // Fire-and-forget detection loop
   runDetectionLoop(cctv_id, cctv_name || cctv_id, stream_url);
 
-  res.json({ status: 'detecting', cctv_id, message: `${cctv_name || cctv_id} 감지 시작 (10초 간격)` });
+  res.json({ status: 'detecting', cctv_id, message: `${cctv_name || cctv_id} 감지 시작 (3초 간격)` });
 });
 
 app.post('/detect/stop', (req, res) => {
@@ -601,4 +670,9 @@ app.get('/', (_req, res) => res.sendFile(path.join(ROOT, 'index.html')));
 
 app.listen(PORT, () => {
   console.log(`Daejeon CCTV viewer running on http://localhost:${PORT}`);
+  try {
+    startWorker();
+  } catch (e) {
+    console.warn('[YOLO] preload failed:', e.message);
+  }
 });
