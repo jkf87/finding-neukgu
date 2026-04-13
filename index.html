@@ -209,9 +209,35 @@ async function stopDetection(cctvId) {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ cctv_id: cctvId })
   });
-  if (detectState[cctvId]) detectState[cctvId].status = 'stopped';
+  delete detectState[cctvId];
   refreshDetectPanel();
   updateCardButtons(cctvId, false);
+  stopDetectPollIfIdle();
+}
+
+async function stopDetectionsNotIn(allowedIds) {
+  const allowed = new Set(allowedIds);
+  const ids = Object.keys(detectState);
+  for (const id of ids) {
+    if (!allowed.has(id)) {
+      await stopDetection(id);
+    }
+  }
+}
+
+async function stopAllDetections() {
+  const ids = Object.keys(detectState);
+  for (const id of ids) {
+    await stopDetection(id);
+  }
+}
+
+function stopDetectPollIfIdle() {
+  const active = Object.values(detectState).filter(v => v.status === 'detecting').length;
+  if (active === 0 && detectPollTimer) {
+    clearInterval(detectPollTimer);
+    detectPollTimer = null;
+  }
 }
 
 function startDetectPoll() {
@@ -224,13 +250,17 @@ async function pollDetectStatus() {
   try {
     const res = await fetch('/detect/status');
     const json = await res.json();
+    const fresh = {};
     for (const cam of json.cameras) {
-      detectState[cam.cctv_id] = {
+      fresh[cam.cctv_id] = {
         status: cam.status,
         lastResult: cam.lastResult
       };
     }
+    Object.keys(detectState).forEach(k => delete detectState[k]);
+    Object.assign(detectState, fresh);
     refreshDetectPanel();
+    stopDetectPollIfIdle();
   } catch {}
 }
 
@@ -440,7 +470,8 @@ function updateRouteDisplay() {
 }
 
 // Reset
-document.getElementById('btnReset').addEventListener('click', () => {
+document.getElementById('btnReset').addEventListener('click', async () => {
+  await stopAllDetections();
   routePoints = []; routeCoords = []; matchedCCTVs = [];
   if (routeLine) { map.removeLayer(routeLine); routeLine = null; }
   if (routedPolyline) { map.removeLayer(routedPolyline); routedPolyline = null; }
@@ -505,6 +536,7 @@ async function detectCorridor() {
   });
 
   matchedCCTVs.sort((a, b) => a.dist - b.dist);
+  await stopDetectionsNotIn(matchedCCTVs.map(c => data[c.index].cctv_id));
 
   const sec = document.getElementById('matchedSection');
   sec.style.display = matchedCCTVs.length > 0 ? 'block' : 'none';
@@ -572,7 +604,7 @@ function embedMarkup(url, name) {
     </div>`;
 }
 
-function toggleEmbed(containerId, url, name, cctvId) {
+async function toggleEmbed(containerId, url, name, cctvId) {
   const container = document.getElementById(containerId);
   if (!container) return;
   if (container.style.display === 'none') {
@@ -581,6 +613,9 @@ function toggleEmbed(containerId, url, name, cctvId) {
   } else {
     container.style.display = 'none';
     container.innerHTML = '';
+    if (cctvId && detectState[cctvId]) {
+      await stopDetection(cctvId);
+    }
   }
 }
 

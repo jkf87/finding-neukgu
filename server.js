@@ -271,161 +271,122 @@ function readLogs({ cctv_id, limit = 50 }) {
 // ─────────────────────────────────────────────────────
 // Detection loop per camera
 // ─────────────────────────────────────────────────────
-async function runDetectionLoop(cctvId, cctvName, streamUrl) {
-  const intervalSec = 10;
-  const iid = setInterval(async () => {
-    if (!detectionState.cameras[cctvId] || detectionState.cameras[cctvId].status !== 'detecting') {
-      clearInterval(iid);
-      detectionState.captureIntervals.delete(cctvId);
+function getDetectingCamera(cctvId) {
+  const camera = detectionState.cameras[cctvId];
+  return camera && camera.status === 'detecting' ? camera : null;
+}
+
+async function runDetectionPass(cctvId, cctvName, streamUrl, defaultEmptyEventType = 'update') {
+  const cameraAtStart = getDetectingCamera(cctvId);
+  if (!cameraAtStart) return;
+  if (cameraAtStart.captureInFlight) return;
+  cameraAtStart.captureInFlight = true;
+
+  try {
+    const b64 = await captureFrame(streamUrl);
+    const cameraAfterCapture = getDetectingCamera(cctvId);
+    if (!cameraAfterCapture) return;
+
+    if (!b64) {
+      cameraAfterCapture.lastResult = { error: 'Capture failed (Playwright unavailable or stream unreachable)' };
       return;
     }
 
-    try {
-      const b64 = await captureFrame(streamUrl);
-      if (!b64) {
-        detectionState.cameras[cctvId].lastResult = { error: 'Capture failed (Playwright unavailable or stream unreachable)' };
-        return;
-      }
+    const result = await sendDetect(b64, cctvId, cctvName);
+    const cameraAfterDetect = getDetectingCamera(cctvId);
+    if (!cameraAfterDetect) return;
 
-      const result = await sendDetect(b64, cctvId, cctvName);
-      if (result.error) {
-        detectionState.cameras[cctvId].lastResult = result;
-        return;
-      }
+    if (result.error) {
+      cameraAfterDetect.lastResult = result;
+      return;
+    }
 
-      const prevCount = (detectionState.cameras[cctvId].lastResult?._totalCount) || 0;
-      const detections = result.detections || [];
-      const currCount = detections.length;
-      let batchEventType = 'update';
-      if (currCount > 0 && prevCount === 0) batchEventType = 'appear';
-      else if (currCount === 0 && prevCount > 0) batchEventType = 'disappear';
+    const prevCount = (cameraAfterDetect.lastResult?._totalCount) || 0;
+    const detections = result.detections || [];
+    const currCount = detections.length;
+    let batchEventType = defaultEmptyEventType;
+    if (currCount > 0 && prevCount === 0) batchEventType = 'appear';
+    else if (currCount === 0 && prevCount > 0) batchEventType = 'disappear';
 
-      const ts = new Date().toISOString();
-      const trackedEvents = trackEntities(detectionState.cameras[cctvId], detections, ts);
+    const ts = new Date().toISOString();
+    const trackedEvents = trackEntities(cameraAfterDetect, detections, ts);
 
-      for (const det of trackedEvents) {
-        appendLog({
-          timestamp: ts,
-          cctv_id: cctvId,
-          cctv_name: cctvName,
-          entity_id: det.entity_id || null,
-          entity_group: det.entity_group || 'unknown',
-          entity_class: det.class || null,
-          confidence: det.confidence || 0,
-          bbox: det.bbox || null,
-          source_frame: null,
-          event_type: det.event_type || batchEventType,
-          first_seen_at: det.first_seen_at || ts,
-          last_seen_at: det.last_seen_at || ts,
-          duration_ms: det.duration_ms || 0
-        });
-      }
-      if (trackedEvents.length === 0) {
-        appendLog({
-          timestamp: ts,
-          cctv_id: cctvId,
-          cctv_name: cctvName,
-          entity_id: null,
-          entity_group: null,
-          entity_class: null,
-          confidence: 0,
-          bbox: null,
-          source_frame: null,
-          event_type: batchEventType,
-          first_seen_at: ts,
-          last_seen_at: ts,
-          duration_ms: 0
-        });
-      }
-
-      const visibleDetections = trackedEvents.filter(det => det.event_type !== 'disappear');
-      const logEntry = {
-        ts,
+    for (const det of trackedEvents) {
+      appendLog({
+        timestamp: ts,
         cctv_id: cctvId,
         cctv_name: cctvName,
-        event_type: batchEventType,
-        detections: visibleDetections,
-        count: visibleDetections.length,
-        tracks: trackedEvents
-      };
-      logEntry._totalCount = visibleDetections.length;
-
-      detectionState.cameras[cctvId].lastResult = logEntry;
-
-    } catch (e) {
-      console.error(`[Detect] Loop error for ${cctvId}:`, e.message);
-      detectionState.cameras[cctvId].lastResult = { error: e.message };
+        entity_id: det.entity_id || null,
+        entity_group: det.entity_group || 'unknown',
+        entity_class: det.class || null,
+        confidence: det.confidence || 0,
+        bbox: det.bbox || null,
+        source_frame: null,
+        event_type: det.event_type || batchEventType,
+        first_seen_at: det.first_seen_at || ts,
+        last_seen_at: det.last_seen_at || ts,
+        duration_ms: det.duration_ms || 0
+      });
     }
+    if (trackedEvents.length === 0) {
+      appendLog({
+        timestamp: ts,
+        cctv_id: cctvId,
+        cctv_name: cctvName,
+        entity_id: null,
+        entity_group: null,
+        entity_class: null,
+        confidence: 0,
+        bbox: null,
+        source_frame: null,
+        event_type: batchEventType,
+        first_seen_at: ts,
+        last_seen_at: ts,
+        duration_ms: 0
+      });
+    }
+
+    const visibleDetections = trackedEvents.filter(det => det.event_type !== 'disappear');
+    const logEntry = {
+      ts,
+      cctv_id: cctvId,
+      cctv_name: cctvName,
+      event_type: batchEventType,
+      detections: visibleDetections,
+      count: visibleDetections.length,
+      tracks: trackedEvents
+    };
+    logEntry._totalCount = visibleDetections.length;
+
+    cameraAfterDetect.lastResult = logEntry;
+  } catch (e) {
+    console.error(`[Detect] Loop error for ${cctvId}:`, e.message);
+    const cameraOnError = getDetectingCamera(cctvId);
+    if (cameraOnError) cameraOnError.lastResult = { error: e.message };
+  } finally {
+    const activeCamera = getDetectingCamera(cctvId);
+    if (activeCamera) activeCamera.captureInFlight = false;
+  }
+}
+
+async function runDetectionLoop(cctvId, cctvName, streamUrl) {
+  const intervalSec = 3;
+  const iid = setInterval(() => {
+    void runDetectionPass(cctvId, cctvName, streamUrl, 'update');
   }, intervalSec * 1000);
 
   detectionState.captureIntervals.set(cctvId, iid);
 
   // Immediately run first capture
   try {
-    const b64 = await captureFrame(streamUrl);
-    if (b64) {
-      const result = await sendDetect(b64, cctvId, cctvName);
-      const detections = result.detections || [];
-      const ts = new Date().toISOString();
-      const trackedEvents = trackEntities(detectionState.cameras[cctvId], detections, ts);
-
-      for (const det of trackedEvents) {
-        appendLog({
-          timestamp: ts,
-          cctv_id: cctvId,
-          cctv_name: cctvName,
-          entity_id: det.entity_id || null,
-          entity_group: det.entity_group || 'unknown',
-          entity_class: det.class || null,
-          confidence: det.confidence || 0,
-          bbox: det.bbox || null,
-          source_frame: null,
-          event_type: det.event_type || 'appear',
-          first_seen_at: det.first_seen_at || ts,
-          last_seen_at: det.last_seen_at || ts,
-          duration_ms: det.duration_ms || 0
-        });
-      }
-      if (trackedEvents.length === 0) {
-        appendLog({
-          timestamp: ts,
-          cctv_id: cctvId,
-          cctv_name: cctvName,
-          entity_id: null,
-          entity_group: null,
-          entity_class: null,
-          confidence: 0,
-          bbox: null,
-          source_frame: null,
-          event_type: 'update',
-          first_seen_at: ts,
-          last_seen_at: ts,
-          duration_ms: 0
-        });
-      }
-
-      const visibleDetections = trackedEvents.filter(det => det.event_type !== 'disappear');
-      const logEntry = {
-        ts,
-        cctv_id: cctvId,
-        cctv_name: cctvName,
-        event_type: visibleDetections.length ? 'appear' : 'update',
-        detections: visibleDetections,
-        count: visibleDetections.length,
-        tracks: trackedEvents
-      };
-      logEntry._totalCount = visibleDetections.length;
-
-      if (!result.error) {
-        detectionState.cameras[cctvId].lastResult = logEntry;
-      } else {
-        detectionState.cameras[cctvId].lastResult = result;
-      }
-    } else {
-      detectionState.cameras[cctvId].lastResult = { error: 'First capture failed — Playwright not installed or stream unreachable' };
+    await runDetectionPass(cctvId, cctvName, streamUrl, 'update');
+    const camera = getDetectingCamera(cctvId);
+    if (camera && !camera.lastResult) {
+      camera.lastResult = { error: 'First capture failed — Playwright not installed or stream unreachable' };
     }
   } catch (e) {
-    detectionState.cameras[cctvId].lastResult = { error: e.message };
+    const camera = getDetectingCamera(cctvId);
+    if (camera) camera.lastResult = { error: e.message };
   }
 }
 
@@ -448,13 +409,15 @@ app.post('/detect/start', async (req, res) => {
     return res.json({ status: 'already_detecting', cctv_id });
   }
 
-  // Ensure worker running
+  // Ensure worker running, wait a bit longer for initial model load/download
   if (!detectionState.workerReady) {
     startWorker();
-    // Give it a moment, but don't block forever
-    await new Promise(r => setTimeout(r, 500));
+    for (let i = 0; i < 20; i++) {
+      if (detectionState.workerReady) break;
+      await new Promise(r => setTimeout(r, 500));
+    }
     if (!detectionState.workerReady) {
-      return res.json({ status: 'worker_starting', message: 'YOLO 워커 시작 중… 잠시 후 다시 시도하세요.' });
+      return res.json({ status: 'worker_starting', message: 'YOLO 워커 시작 중입니다. 첫 실행은 모델 로드 때문에 10초 정도 걸릴 수 있어요. 잠시 후 다시 시도해 주세요.' });
     }
   }
 
@@ -470,7 +433,7 @@ app.post('/detect/start', async (req, res) => {
   // Fire-and-forget detection loop
   runDetectionLoop(cctv_id, cctv_name || cctv_id, stream_url);
 
-  res.json({ status: 'detecting', cctv_id, message: `${cctv_name || cctv_id} 감지 시작 (10초 간격)` });
+  res.json({ status: 'detecting', cctv_id, message: `${cctv_name || cctv_id} 감지 시작 (3초 간격)` });
 });
 
 app.post('/detect/stop', (req, res) => {
@@ -478,15 +441,18 @@ app.post('/detect/stop', (req, res) => {
   if (!cctv_id) return res.status(400).json({ error: 'cctv_id required' });
 
   const cam = detectionState.cameras[cctv_id];
-  if (!cam || cam.status !== 'detecting') {
-    return res.json({ status: 'not_detecting', cctv_id });
+  const iid = detectionState.captureIntervals.get(cctv_id);
+  if (iid) {
+    clearInterval(iid);
+    detectionState.captureIntervals.delete(cctv_id);
   }
 
-  cam.status = 'stopped';
-  const iid = detectionState.captureIntervals.get(cctv_id);
-  if (iid) { clearInterval(iid); detectionState.captureIntervals.delete(cctv_id); }
+  if (cam) {
+    cam.status = 'stopped';
+    delete detectionState.cameras[cctv_id];
+  }
 
-  res.json({ status: 'stopped', cctv_id });
+  res.json({ status: 'stopped', cctv_id, removed: true });
 });
 
 app.get('/detect/status', (req, res) => {
@@ -601,4 +567,9 @@ app.get('/', (_req, res) => res.sendFile(path.join(ROOT, 'index.html')));
 
 app.listen(PORT, () => {
   console.log(`Daejeon CCTV viewer running on http://localhost:${PORT}`);
+  try {
+    startWorker();
+  } catch (e) {
+    console.warn('[YOLO] preload failed:', e.message);
+  }
 });
